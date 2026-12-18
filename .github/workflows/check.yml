@@ -68,10 +68,13 @@ jobs:
           MIN_SUCCESS_RATIO: '0'
           # 隐私：不把检测 Worker 域名写进公开的 data.json / 仪表盘
           HIDE_WORKER_HOST: '1'
-          # 只输出日本、韩国、香港、台湾的纯住宅出口（按此顺序排前），过滤机房 IP
+          # 只检测并输出日本、韩国、香港、台湾的出口（按此顺序排前）
           INCLUDE_COUNTRIES: 'JP,KR,HK,TW'
-          MAX_DATACENTER_PER_COUNTRY: '0'
+          # 住宅出口：每国最多 30 个
           MAX_RESIDENTIAL_PER_COUNTRY: '30'
+          # 高质量机房出口：每国最多 6 个，且实测延迟必须 <= 3500ms（快且稳的机房节点）
+          MAX_DATACENTER_PER_COUNTRY: '6'
+          MAX_DATACENTER_LATENCY_MS: '3500'
           # 真 CF 探活使用上游内置的 20 个三网优选域名 + 10 个 8443 变体（零 Worker 额度）
           PROBE_EDGES: '1'
         run: python vpngate.py
