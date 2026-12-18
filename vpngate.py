@@ -378,6 +378,7 @@ class Config:
     check_retries: int = 1
     edge_per_node: int = 3
     fast_latency_ms: int = 1500
+    max_datacenter_latency_ms: int = 0
     edge_probe_timeout: float = 3.5
     probe_edges: bool = True
     merge_mirror: bool = True
@@ -426,6 +427,7 @@ class Config:
             check_retries=_env_int("CHECK_RETRIES", 1, minimum=0),
             edge_per_node=_env_int("EDGE_PER_NODE", 3, minimum=1),
             fast_latency_ms=_env_int("FAST_LATENCY_MS", 1500, minimum=0),
+            max_datacenter_latency_ms=_env_int("MAX_DATACENTER_LATENCY_MS", 0, minimum=0),
             edge_probe_timeout=_env_float("EDGE_PROBE_TIMEOUT", 3.5, minimum=0.5),
             probe_edges=_env_bool("PROBE_EDGES", True),
             merge_mirror=_env_bool("MERGE_MIRROR", True),
@@ -761,6 +763,52 @@ def classify_network(org: str | None, is_datacenter: bool | None) -> str:
 # ---------------------------------------------------------------------------
 # 检测（智能重试 + HTTP 429 熔断，保护 Cloudflare Worker 免费额度）
 # ---------------------------------------------------------------------------
+IPLOCATE_LOOKUP_URL = "https://www.iplocate.io/api/lookup/{ip}"
+
+
+def _is_exit_lookup_throttled(error: str | None) -> bool:
+    """Worker 已连上代理，但目标 iplocate 查询被 429 限流（节点本身可用）。"""
+    text = (error or "").lower()
+    if "/api/lookup" not in text:
+        return False
+    return "429" in text or "too many requests" in text
+
+
+def _exit_from_origin_lookup(node: Node, session: requests.Session) -> dict[str, Any] | None:
+    """用节点源 IP 的归属信息补齐出口分类（直连 iplocate，不占用 Worker 额度）。"""
+    ip = (node.ip or "").strip()
+    if not ip:
+        return None
+    data: Any = None
+    for attempt in range(2):
+        try:
+            response = session.get(IPLOCATE_LOOKUP_URL.format(ip=ip), timeout=10)
+            if response.status_code == 200:
+                data = response.json()
+                break
+            if response.status_code == 429 and attempt == 0:
+                time.sleep(1.5)
+                continue
+            return None
+        except Exception:  # noqa: BLE001 - 查询失败不影响主流程
+            return None
+    if not isinstance(data, dict):
+        return None
+    asn = data.get("asn") or {}
+    privacy = data.get("privacy") or {}
+    asn_dict = asn if isinstance(asn, dict) else {"asn": asn}
+    return {
+        "ip": data.get("ip") or ip,
+        "country": data.get("country"),
+        "country_code": data.get("country_code"),
+        "city": data.get("city"),
+        "continent": data.get("continent"),
+        "asn": asn_dict,
+        "org": str(asn_dict.get("name") or asn_dict.get("org") or ""),
+        "is_datacenter": bool(privacy.get("is_hosting")) if privacy else None,
+    }
+
+
 def _is_retryable_failure(result: dict[str, Any]) -> bool:
     if result.get("success") or result.get("rate_limited"):
         return False
@@ -888,6 +936,20 @@ def check_one(
             break
 
     result["attempts"] = attempts
+
+    # 特殊容错：Worker 已完成 SSTP 隧道与目标 TLS 握手，仅出口查询 iplocate 被 429 限流。
+    # 此时节点本身可用，用节点源 IP 的归属信息补齐出口分类，避免把可用节点误判为失败。
+    if not result.get("success") and _is_exit_lookup_throttled(result.get("error")):
+        fallback_exit = _exit_from_origin_lookup(node, session)
+        if fallback_exit:
+            result["success"] = True
+            result["status"] = "success"
+            result["error"] = None
+            result["exit"] = fallback_exit
+            result["residential"] = classify_network(
+                fallback_exit.get("org"), fallback_exit.get("is_datacenter")
+            )
+            result["exit_lookup_fallback"] = True
     return result
 
 
@@ -1220,6 +1282,14 @@ def build_nodes_text(data: dict[str, Any], edge_hosts: list[str], cfg: Config) -
             and (n.get("exit") or {}).get("is_datacenter") is not True
         ]
         others = [n for n in nodes if n.get("residential") != "residential"]
+        # 高质量机房节点：仅保留实测延迟不超过阈值的机房出口（0 = 不限制）
+        if cfg.max_datacenter_latency_ms > 0:
+            others = [
+                n
+                for n in others
+                if n.get("latency_ms") is not None
+                and int(n["latency_ms"]) <= cfg.max_datacenter_latency_ms
+            ]
         res_picked = (
             residential
             if cfg.max_residential_per_country == 0
@@ -1384,7 +1454,21 @@ def main() -> None:
 
     unique_nodes = prioritize(dedupe_nodes(sstp_nodes))
     total_unique = len(unique_nodes)
-    if cfg.max_check_nodes > 0 and total_unique > cfg.max_check_nodes:
+
+    # 只检测目标国家/地区的节点，避免把有限的检测额度浪费在无关国家上
+    include_raw = os.environ.get("INCLUDE_COUNTRIES", "").strip()
+    include_set = {c.strip().upper() for c in include_raw.split(",") if c.strip()}
+    if include_set:
+        filtered = [n for n in unique_nodes if n.country_code.upper() in include_set]
+        if filtered:
+            unique_nodes = filtered
+            log(
+                "VPN GATE",
+                f"按 INCLUDE_COUNTRIES={','.join(sorted(include_set))} 过滤候选: "
+                f"{total_unique} -> {len(unique_nodes)}",
+            )
+
+    if cfg.max_check_nodes > 0 and len(unique_nodes) > cfg.max_check_nodes:
         unique_nodes = unique_nodes[: cfg.max_check_nodes]
         log(
             "VPN GATE",
