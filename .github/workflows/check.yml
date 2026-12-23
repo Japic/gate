@@ -1,17 +1,17 @@
 name: VPN Gate Node Check
 
-# 每 2 小时自动检测更新（UTC 时间；北京时间 +8）。
+# 每 4 小时自动检测更新（UTC 时间；北京时间 +8）。
 # 额度说明：Cloudflare Workers 免费日额 10 万次，单次约 150~200 次请求（全天仅占 ~2%）。
 # 仓库连续 60 天无提交会自动暂停 schedule，届时去 Actions 页面点一下启用即可。
 on:
   schedule:
-    - cron: '0 */2 * * *'
+    - cron: '0 */4 * * *'
   workflow_dispatch:
     inputs:
       max_nodes:
-        description: '最多检测多少个节点（默认 200 保护 CF 免费额度，0 = 全部）'
+        description: '最多检测多少个节点（默认 120 保护 CF 免费额度，0 = 全部）'
         required: false
-        default: '200'
+        default: '120'
       concurrency:
         description: '并发数（建议 16–24，过高易触发 Worker 限流）'
         required: false
@@ -62,8 +62,8 @@ jobs:
           CHECK_WORKER: "https://${{ secrets.DOMAIN }}/check?sstp=vpn:vpn@"
           CHECK_CONCURRENCY: ${{ github.event.inputs.concurrency || '20' }}
           CHECK_TIMEOUT: ${{ github.event.inputs.timeout || '25' }}
-          MAX_CHECK_NODES: ${{ github.event.inputs.max_nodes || '200' }}
-          CHECK_RETRIES: '1'
+          MAX_CHECK_NODES: ${{ github.event.inputs.max_nodes || '120' }}
+          CHECK_RETRIES: '0'
           EDGE_PER_NODE: '3'
           MIN_SUCCESS_RATIO: '0'
           # 隐私：不把检测 Worker 域名写进公开的 data.json / 仪表盘
