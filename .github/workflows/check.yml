@@ -70,6 +70,8 @@ jobs:
           HIDE_WORKER_HOST: '1'
           # 只检测并输出日本、韩国、香港、台湾的出口（按此顺序排前）
           INCLUDE_COUNTRIES: 'JP,KR,HK,TW'
+          # 检测名额按国家预留，防止日本节点占满 120 个名额把韩国/香港/台湾挤掉
+          COUNTRY_QUOTAS: 'JP:80,KR:30,HK:5,TW:5'
           # 住宅出口：每国最多 30 个
           MAX_RESIDENTIAL_PER_COUNTRY: '30'
           # 高质量机房出口：每国最多 6 个，且实测延迟必须 <= 3500ms（快且稳的机房节点）
