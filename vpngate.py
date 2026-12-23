@@ -743,6 +743,46 @@ def prioritize(nodes: list[Node]) -> list[Node]:
     )
 
 
+def select_candidates(nodes: list[Node], max_nodes: int) -> list[Node]:
+    """按 COUNTRY_QUOTAS（如 JP:80,KR:30,HK:5,TW:5）为每个国家预留检测名额，
+    剩余名额再按优先级填充，避免日节点过多时把韩国/香港/台湾全部挤出检测上限。"""
+    if max_nodes <= 0 or len(nodes) <= max_nodes:
+        return nodes[:max_nodes] if max_nodes > 0 else nodes
+    quotas_raw = os.environ.get("COUNTRY_QUOTAS", "").strip()
+    quotas: dict[str, int] = {}
+    for part in quotas_raw.split(","):
+        if ":" not in part:
+            continue
+        code, _, num = part.partition(":")
+        try:
+            quotas[code.strip().upper()] = max(0, int(num.strip()))
+        except ValueError:
+            continue
+    if not quotas:
+        return nodes[:max_nodes]
+
+    picked: list[Node] = []
+    picked_ids: set[int] = set()
+    for code, limit in quotas.items():
+        taken = 0
+        for node in nodes:
+            if taken >= limit:
+                break
+            if node.country_code.upper() == code and id(node) not in picked_ids:
+                picked.append(node)
+                picked_ids.add(id(node))
+                taken += 1
+    for node in nodes:
+        if len(picked) >= max_nodes:
+            break
+        if id(node) not in picked_ids:
+            picked.append(node)
+            picked_ids.add(id(node))
+    order = {id(node): idx for idx, node in enumerate(nodes)}
+    picked.sort(key=lambda n: order[id(n)])
+    return picked[:max_nodes]
+
+
 # ---------------------------------------------------------------------------
 # 分类（以 Worker 的出口信息为准，缺失时才看 Operator 关键字）
 # ---------------------------------------------------------------------------
@@ -1469,11 +1509,14 @@ def main() -> None:
             )
 
     if cfg.max_check_nodes > 0 and len(unique_nodes) > cfg.max_check_nodes:
-        unique_nodes = unique_nodes[: cfg.max_check_nodes]
+        unique_nodes = select_candidates(unique_nodes, cfg.max_check_nodes)
+        by_country: dict[str, int] = {}
+        for n in unique_nodes:
+            by_country[n.country_code.upper()] = by_country.get(n.country_code.upper(), 0) + 1
         log(
             "VPN GATE",
             f"合并原始节点 {raw_count}, SSTP {sstp_count}, 双重去重后 {total_unique} "
-            f"(按额度上限截取前 {len(unique_nodes)} 个优质候选)",
+            f"(按额度上限截取前 {len(unique_nodes)} 个优质候选, 分布: {by_country})",
         )
     else:
         log("VPN GATE", f"合并原始节点 {raw_count}, SSTP {sstp_count}, 双重去重后 {total_unique}")
